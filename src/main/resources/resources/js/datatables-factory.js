@@ -455,7 +455,7 @@
 
         /* ================= LOOKUP STRATEGY ================= */
         getMetaForField: function (field, rowData, fieldMeta) {
-            if (!fieldMeta) return null;
+            if (!field || !fieldMeta) return null;
             const activeSection = rowData?.activeSectionId;
             const compositeKey = activeSection ? `${activeSection}.${field}` : field;
 

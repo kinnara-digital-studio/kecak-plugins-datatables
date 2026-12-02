@@ -137,12 +137,18 @@
         bindEvents: function () {
             const self = this;
             $(document).on('click', '.dt-add-row', () => self.addRow());
-            this.tableEl.on('click', '.dt-row-delete', function () {
-                self.deleteRow($(this).closest('tr'));
-            });
-            this.tableEl.find('tbody').off('click', 'td').on('click', 'td', function (e) {
-                self.onCellClick($(this));
-            });
+            this.tableEl.off('click', '.dt-row-delete');
+            this.tableEl.find('tbody')
+                .off('click', '.dt-row-delete')
+                .on('click', '.dt-row-delete', function (e) {
+                    e.stopPropagation();
+                    self.deleteRow($(this).closest('tr'));
+                })
+                .off('click', 'td')
+                .off('click', 'td[data-field]')
+                .on('click', 'td[data-field]', function (e) {
+                    self.onCellClick($(this));
+                });
             $(document).on('focusout', '.cell-editor', function () {
                 const $editor = $(this);
                 const $td = $editor.closest('td');
@@ -153,6 +159,7 @@
 
                     const idx = cell.index();
                     const field = self.FIELD_MAP[idx.column];
+                    if (!field) return;
 
                     self.commit($td, field, idx.row, $editor.val());
                     self.editingCell = null;
@@ -161,8 +168,12 @@
             $(document).on('keydown', '.cell-editor', function (e) {
                 const $editor = $(this);
                 const $td = $editor.closest('td');
-                const idx = self.table.cell($td).index();
+                const cell = self.table.cell($td);
+                if (!cell || !cell.index()) return;
+
+                const idx = cell.index();
                 const field = self.FIELD_MAP[idx.column];
+                if (!field) return;
 
                 if (e.key === 'Enter' || e.key === 'Tab') {
                     e.preventDefault();
@@ -233,7 +244,8 @@
             const rowCount = this.table.rows().count();
 
             if (rowCount > 0) {
-                const lastRowData = this.table.row(rowCount - 1).data();
+                const allData = this.table.rows({ order: 'current' }).data().toArray();
+                const lastRowData = allData[allData.length - 1];
 
                 if (lastRowData && lastRowData.activeSectionId) {
                     emptyData.activeSectionId = lastRowData.activeSectionId;
@@ -250,9 +262,10 @@
         },
 
         appendJsonRowMarkup: function (row, rowIndex, existingData) {
+            const data = existingData || {};
             const jsonToStore = {};
             Object.keys(this.FIELD_DATA).forEach(field => {
-                jsonToStore[field] = existingData[field] ?? '';
+                jsonToStore[field] = data[field] ?? '';
             });
 
             $(row).append(`
@@ -265,19 +278,23 @@
         },
 
         deleteRow: function (row) {
-            const self = this;
-            showConfirm({
-                title: 'Delete Confirmation',
-                message: 'Are you sure you want to delete this row?'
-            }, () => {
-                self.table.row(row).remove().draw(false);
-                self.reindexRows();
-                self.updateRowCount();
-            });
+            const $row = $(row);
+            if (!$row.length) return;
+
+            if (!confirm('Are you sure you want to delete this row?')) return;
+
+            if (this.editingCell && ($row.is(this.editingCell.closest('tr')) || $row.has(this.editingCell).length)) {
+                this.editingCell.removeClass('editing');
+                this.editingCell = null;
+            }
+            this.table.row($row).remove().draw(false);
+            this.reindexRows();
+            this.updateRowCount();
         },
 
         /* ================= INLINE EDITING ================= */
         onCellClick: function ($td) {
+            if (!$td || !$td.length || !$td.attr('data-field') || $td.hasClass('dt-action-col')) return;
             if (this.editingCell && this.editingCell.is($td)) return;
 
             if (this.editingCell) {
@@ -287,7 +304,9 @@
                     if (prevCell && prevCell.index()) {
                         const prevIdx = prevCell.index();
                         const prevField = this.FIELD_MAP[prevIdx.column];
-                        this.commit(this.editingCell, prevField, prevIdx.row, $prevEditor.val());
+                        if (prevField) {
+                            this.commit(this.editingCell, prevField, prevIdx.row, $prevEditor.val());
+                        }
                     }
                 }
                 this.editingCell = null;
@@ -297,7 +316,11 @@
             if (!idx) return;
 
             const field = this.FIELD_MAP[idx.column];
+            if (!field) return;
+
             const rowData = this.table.row(idx.row).data();
+            if (!rowData) return;
+
             const meta = DataTablesFactory.getMetaForField(field, rowData, this.FIELD_META);
 
             if (!meta || meta.readonly || meta.calculationLoadBinder || meta.isHidden) {
@@ -321,8 +344,13 @@
             
             const oldValue = $td.data('old-value');
             const idx = this.table.cell($td).index();
+            if (!idx) return;
+
             const field = this.FIELD_MAP[idx.column];
+            if (!field) return;
+
             const rowData = this.table.row(idx.row).data();
+            if (!rowData) return;
 
             const activeSection = rowData.activeSectionId;
             const compositeKey = activeSection ? (activeSection + "." + field) : field;
@@ -337,7 +365,10 @@
         },
 
         commit: function ($td, field, rowIndex, inputValue) {
+            if (!field) return;
             const rowData = this.table.row(rowIndex).data();
+            if (!rowData) return;
+
             const currentSection = rowData.activeSectionId;
 
             const compositeKey = currentSection ? `${currentSection}.${field}` : field;
@@ -383,6 +414,7 @@
         /* ================= CALCULATION ================= */
         triggerCalculate: async function (field, rowIndex, rowData) {
             const row = this.table.row(rowIndex);
+            if (!row || !row.node() || !row.data()) return;
 
             const newRowData = await DataTablesCalculationEngine.run({
                 editedField: field,
@@ -390,7 +422,7 @@
                 newValue: rowData[field]
             });
 
-            if (!newRowData) return;
+            if (!newRowData || !row.node() || !row.data()) return;
 
             row.data(newRowData).invalidate();
 
@@ -434,6 +466,8 @@
                 data: JSON.stringify(payload),
                 success: function (res) {
                     if (!res || typeof res !== 'object') return;
+                    const row = self.table.row(rowIndex);
+                    if (!row || !row.node() || !row.data()) return;
 
                     (autofill.fields || []).forEach(map => {
                         const resultValue = res[map.resultField];
@@ -537,20 +571,21 @@
         
         reindexRows: function () {
             const self = this;
-            const $rows = this.tableEl.find('tbody tr');
-            $rows.each(function (newIndex) {
-                const $row = $(this);
+            let newIndex = 0;
+            this.table.rows({ order: 'current' }).every(function () {
+                const rowData = this.data();
+                const $row = $(this.node());
+                if (!$row.length || !rowData) return;
+
                 $row.attr('id', `${self.formGridId}_row_${newIndex}`);
-                $row.find('td:first').text(newIndex + 1);
-                let $ta = $row.find(`textarea[name*="_jsonrow_"]`);
-                const rowData = self.table.row($row).data();
+                const $ta = $row.find(`textarea[name*="_jsonrow_"]`);
                 if ($ta.length === 0) {
                     self.appendJsonRowMarkup($row, newIndex, rowData);
                 } else {
                     $ta.attr('name', `${self.elementParamName}_jsonrow_${newIndex}`);
                 }
+                newIndex++;
             });
-            this.table.rows().invalidate();
         },
 
         /* ================= EMPTY STATE ================= */

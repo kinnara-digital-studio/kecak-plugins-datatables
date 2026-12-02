@@ -7,9 +7,6 @@
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/core/js/dataTables.min.js"></script>
 
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"/>
-        <!-- CONFIRM DIALOG -->
-        <script src="${request.contextPath}/plugin/${className}/js/confirm-dialog.js"></script>
-        <link rel="stylesheet" href="${request.contextPath}/plugin/${className}/css/confirm-dialog.css"/>
 
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/js/datatables-factory.js?build=${buildNumber!}"></script>
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/js/datatables-calculation-engine.js?build=${buildNumber!}"></script>
