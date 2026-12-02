@@ -11,7 +11,7 @@
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/js/datatables-factory.js?build=${buildNumber!}"></script>
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/js/datatables-calculation-engine.js?build=${buildNumber!}"></script>
         <script type="text/javascript" src="${request.contextPath}/plugin/${className}/js/datatables-grid-controller.js?build=${buildNumber!}"></script>
-        <link href="${request.contextPath}/plugin/${className}/css/datatables-grid.css" rel="stylesheet" type="text/css" />
+        <link href="${request.contextPath}/plugin/${className}/css/datatables-grid.css?build=${buildNumber!}" rel="stylesheet" type="text/css" />
 
         <div id="${formGridId}" name="${elementParamName!}" class="datatable-form-wrapper datatable-card grid form-element">
             <input type="hidden" disabled="disabled" id="appId" value="${appId!}">

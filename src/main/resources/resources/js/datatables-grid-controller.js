@@ -25,6 +25,9 @@
         appVersion: null,
 
         isHideAddBtn: false,
+        baseColumnMeta: null,
+        committedColWidths: [],
+        isSyncingWidths: false,
 
         /* ================= CORE INIT ================= */
         init: function (opts, dataRows) {
@@ -47,6 +50,9 @@
             this.controlFields = DataTablesFactory.getControlFields(this.FIELD_META);
 
             this.isHideAddBtn       = opts.isHideAddBtn;
+            this.baseColumnMeta     = null;
+            this.committedColWidths = [];
+            this.isSyncingWidths    = false;
 
             this.buildFieldData();
 
@@ -59,12 +65,14 @@
 
             this.bindEvents();
             this.bindEmptyState();
+            this.captureBaseColumnMeta();
 
             if (dataRows && dataRows.length > 0) {
                 this.loadExistingData(dataRows);
                 this.triggerAutoCommit();
             } else {
                 this.updateRowCount();
+                this.syncColumnWidths();
             }
 
             this.configButton();
@@ -99,6 +107,7 @@
             this.table.rows.add(processedData).draw(false);
             this.reindexRows();
             this.updateRowCount();
+            this.syncColumnWidths();
         },
 
         triggerInitialCalculations: function () {
@@ -221,6 +230,14 @@
                     }
                 }
             });
+            this.table.on('draw.dt column-sizing.dt', () => {
+                if (!self.isSyncingWidths) self.syncColumnWidths();
+            });
+            if (typeof window !== 'undefined' && window.addEventListener) {
+                $(window).off(`resize.dtGrid_${this.elementId}`).on(`resize.dtGrid_${this.elementId}`, () => {
+                    self.syncColumnWidths();
+                });
+            }
         },
 
         /* ================= CONFIG BUTTON ================= */
@@ -259,6 +276,7 @@
             this.table.row.add(emptyData).draw(false);
             this.reindexRows();
             this.updateRowCount();
+            this.syncColumnWidths();
         },
 
         appendJsonRowMarkup: function (row, rowIndex, existingData) {
@@ -290,6 +308,7 @@
             this.table.row($row).remove().draw(false);
             this.reindexRows();
             this.updateRowCount();
+            this.syncColumnWidths();
         },
 
         /* ================= INLINE EDITING ================= */
@@ -327,13 +346,64 @@
                 return;
             }
 
+            if (!this.baseColumnMeta) {
+                this.captureBaseColumnMeta();
+            }
+
+            const rect = $td[0].getBoundingClientRect ? $td[0].getBoundingClientRect() : { width: 0, height: 0 };
+            const cs = (typeof window !== 'undefined' && window.getComputedStyle && $td[0] && $td[0].nodeType === 1)
+                ? window.getComputedStyle($td[0])
+                : null;
+            const borderY = cs ? ((parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)) : 0;
+            const initialWidth = rect.width;
+            const wrapHeight = Math.max(0, rect.height - borderY);
+            const initialGhostText = $td.text();
+            const otherRowsMaxWidth = this.getColumnContentWidth(idx.column, $td);
+
             this.editingCell = $td;
             const value = rowData[field] ?? '';
             
             $td.data('old-value', value).addClass('editing');
 
+            const self = this;
             const $editor = this.buildEditorMarkup(meta.type, value, meta);
-            $td.empty().append($editor);
+            const $ghost = $('<span class="cell-editor-ghost" aria-hidden="true"/>');
+            if (initialGhostText) {
+                $ghost.text(initialGhostText);
+            } else {
+                $ghost.hide();
+            }
+
+            const $wrap = $('<div class="cell-editor-wrap"/>');
+            if (wrapHeight > 0) {
+                $wrap.css({ height: `${wrapHeight}px` });
+            }
+            $wrap.append($ghost).append($editor);
+            $td.empty().append($wrap);
+
+            const updateActiveWidth = function (displayText) {
+                const neededWidth = displayText ? self.measureTextWidth($ghost, displayText, meta.type) : 0;
+                if (self.baseColumnMeta) {
+                    self.applyActiveColumnWidth(idx.column, Math.max(otherRowsMaxWidth, neededWidth));
+                }
+                if (initialWidth > 0 && neededWidth > initialWidth) {
+                    $ghost.text(displayText).show();
+                } else if (initialGhostText) {
+                    $ghost.text(initialGhostText).show();
+                } else {
+                    $ghost.text('').hide();
+                }
+            };
+
+            if (meta.type !== 'select') {
+                $editor.on('input', function () {
+                    updateActiveWidth($(this).val());
+                });
+            } else {
+                $editor.on('change', function () {
+                    updateActiveWidth($(this).find('option:selected').text());
+                });
+            }
 
             $editor.focus();
             if ($editor.is('input')) $editor.select();
@@ -362,6 +432,7 @@
             this.applyValueToCell($td, oldValue, meta);
             this.editingCell = null;
             $td.removeClass('editing');
+            this.syncColumnWidths();
         },
 
         commit: function ($td, field, rowIndex, inputValue) {
@@ -395,17 +466,24 @@
 
                         const newCompositeKey = `${newSectionId}.${cellField}`;
                         $cell.attr('data-composite-key', newCompositeKey);
+
+                        const cellMeta = DataTablesFactory.getMetaForField(cellField, rowData, self.FIELD_META);
+                        if (cellMeta && cellMeta.type) {
+                            $cell.attr('data-type', cellMeta.type);
+                        }
                     });
 
                     this.syncJsonRow(rowIndex, field, rawValue);
                     this.triggerAutofill(field, rowIndex, rawValue, rowData);
                     this.triggerCalculate(field, rowIndex, rowData);
+                    this.syncColumnWidths();
 
                     return;
                 }
             }
 
             this.applyValueToCell($td, rawValue, meta);
+            this.syncColumnWidths();
             this.syncJsonRow(rowIndex, field, rawValue);
             this.triggerAutofill(field, rowIndex, rawValue, rowData);
             this.triggerCalculate(field, rowIndex, rowData);
@@ -439,6 +517,8 @@
                     this.applyValueToCell($cell, newRowData[f], meta);
                 }
             });
+
+            this.syncColumnWidths();
         },
 
         /* ================= AUTOFILL ================= */
@@ -489,6 +569,8 @@
 
                         self.triggerCalculate(targetField, rowIndex, rowData);
                     });
+
+                    self.syncColumnWidths();
                 }
             });
         },
@@ -539,6 +621,219 @@
                     return $s.val(val);
                 case 'number': return $('<input type="number" step="any" class="cell-editor"/>').val(val);
                 default: return $('<input type="text" class="cell-editor"/>').val(val);
+            }
+        },
+
+        measureTextWidth: function ($el, text, type, extraPad) {
+            if (!text) return 0;
+            if (!this.$textMeasureEl) {
+                this.$textMeasureEl = $('<span/>').css({
+                    position: 'fixed',
+                    top: '-9999px',
+                    left: '-9999px',
+                    visibility: 'hidden',
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none'
+                }).appendTo('body');
+            }
+
+            const cs = (typeof window !== 'undefined' && window.getComputedStyle && $el && $el[0] && $el[0].nodeType === 1)
+                ? window.getComputedStyle($el[0])
+                : null;
+
+            this.$textMeasureEl.css({
+                fontFamily: cs ? cs.fontFamily : 'inherit',
+                fontSize: cs ? cs.fontSize : '13px',
+                fontWeight: cs ? cs.fontWeight : 'inherit',
+                letterSpacing: cs ? cs.letterSpacing : 'normal',
+                padding: cs ? cs.padding : '9px 12px'
+            }).text(text);
+
+            const measured = this.$textMeasureEl[0].getBoundingClientRect
+                ? this.$textMeasureEl[0].getBoundingClientRect().width
+                : 0;
+
+            const buffer = (typeof extraPad === 'number') ? extraPad : (type === 'number' ? 22 : 4);
+            return measured + buffer;
+        },
+
+        getContainerWidth: function () {
+            if (!this.tableEl || !this.tableEl.length) return 0;
+            const $wrap = this.tableEl.closest('.table-responsive');
+            const el = $wrap.length ? $wrap[0] : this.tableEl[0].parentNode;
+            return el && el.clientWidth ? el.clientWidth : 0;
+        },
+
+        captureBaseColumnMeta: function () {
+            const containerWidth = this.getContainerWidth();
+            const $ths = this.tableEl.find('thead th');
+            if (containerWidth <= 0 || !$ths.length) return false;
+
+            const $tbody = this.tableEl.find('tbody');
+            const $dataRows = $tbody.find('tr').filter((_, tr) => !$(tr).find('td.dt-empty').length);
+            const hadVisibleRows = $dataRows.length > 0 && $tbody.is(':visible');
+
+            this.isSyncingWidths = true;
+            try {
+                this.tableEl.removeClass('dt-fixed-layout').css('width', '100%');
+                this.tableEl.find('colgroup col').each((i, col) => {
+                    const isAction = i >= this.FIELD_MAP.length;
+                    if (!isAction) $(col).css('width', '');
+                });
+                if (hadVisibleRows) $dataRows.hide();
+
+                const rawWidths = [];
+                const headerMinWidths = [];
+                const fixedWidths = [];
+
+                $ths.each((i, th) => {
+                    const $th = $(th);
+                    const w = th.getBoundingClientRect ? th.getBoundingClientRect().width : 0;
+                    const isAction = i >= this.FIELD_MAP.length;
+                    rawWidths.push(w);
+                    if (isAction) {
+                        const actionW = w > 0 ? w : 40;
+                        fixedWidths.push(actionW);
+                        headerMinWidths.push(actionW);
+                    } else {
+                        fixedWidths.push(null);
+                        const headerText = $th.text().trim();
+                        headerMinWidths.push(headerText ? this.measureTextWidth($th, headerText, 'text', 6) : 40);
+                    }
+                });
+
+                if (hadVisibleRows) $dataRows.show();
+
+                if (rawWidths.some(w => w <= 0)) return false;
+
+                let flexTotal = 0;
+                rawWidths.forEach((w, i) => {
+                    if (fixedWidths[i] === null) flexTotal += w;
+                });
+                if (flexTotal <= 0) return false;
+
+                const flexShares = rawWidths.map((w, i) => (fixedWidths[i] === null ? (w / flexTotal) : 0));
+
+                this.baseColumnMeta = {
+                    count: $ths.length,
+                    fixedWidths,
+                    flexShares,
+                    headerMinWidths
+                };
+                return true;
+            } finally {
+                this.isSyncingWidths = false;
+            }
+        },
+
+        getColumnBaseWidths: function () {
+            if (!this.baseColumnMeta) return null;
+            const meta = this.baseColumnMeta;
+            const containerWidth = this.getContainerWidth();
+            if (containerWidth <= 0) return null;
+
+            let totalFixed = 0;
+            let lastFlexIdx = -1;
+            meta.fixedWidths.forEach((fw, i) => {
+                if (fw !== null) totalFixed += fw;
+                else lastFlexIdx = i;
+            });
+
+            const flexAvailable = Math.max(0, containerWidth - totalFixed);
+            let usedFlex = 0;
+
+            return meta.fixedWidths.map((fw, i) => {
+                if (fw !== null) return fw;
+                let w;
+                if (i === lastFlexIdx) {
+                    w = Math.max(0, flexAvailable - usedFlex);
+                } else {
+                    w = meta.flexShares[i] * flexAvailable;
+                    usedFlex += w;
+                }
+                return Math.max(w, meta.headerMinWidths[i] || 0);
+            });
+        },
+
+        getColumnContentWidth: function (colIdx, excludeTd) {
+            const self = this;
+            let maxW = 0;
+            this.table.rows({ order: 'current' }).every(function () {
+                const rowNode = this.node();
+                if (!rowNode) return;
+                const $cell = $(rowNode).children('td').eq(colIdx);
+                if (!$cell.length || !$cell.attr('data-field')) return;
+                if (excludeTd && $cell.is(excludeTd)) return;
+
+                let w = 0;
+                if ($cell.hasClass('editing')) {
+                    const $ed = $cell.find('.cell-editor');
+                    const $gh = $cell.find('.cell-editor-ghost');
+                    if ($ed.length) {
+                        const type = $cell.attr('data-type') || 'text';
+                        const txt = type === 'select' ? $ed.find('option:selected').text() : $ed.val();
+                        w = self.measureTextWidth($gh.length ? $gh : $cell, txt, type);
+                    }
+                } else if ($cell.find('img, a').length) {
+                    w = $cell[0].scrollWidth || 0;
+                } else {
+                    const txt = $cell.text();
+                    w = txt ? self.measureTextWidth($cell, txt, 'text', 2) : 0;
+                }
+
+                if (w > maxW) maxW = w;
+            });
+            return maxW;
+        },
+
+        syncColumnWidths: function () {
+            if (this.isSyncingWidths) return;
+            if (!this.baseColumnMeta && !this.captureBaseColumnMeta()) return;
+
+            const baseWidths = this.getColumnBaseWidths();
+            if (!baseWidths) return;
+
+            const colWidths = [];
+            this.committedColWidths = [];
+            for (let i = 0; i < this.baseColumnMeta.count; i++) {
+                const contentW = i < this.FIELD_MAP.length ? this.getColumnContentWidth(i) : 0;
+                this.committedColWidths[i] = contentW;
+                colWidths.push(Math.max(baseWidths[i], contentW));
+            }
+            this.applyColumnWidths(colWidths);
+        },
+
+        applyActiveColumnWidth: function (colIdx, activeContentWidth) {
+            if (!this.baseColumnMeta) return;
+            const baseWidths = this.getColumnBaseWidths();
+            if (!baseWidths) return;
+
+            const colWidths = baseWidths.map((bw, i) => {
+                const contentW = i === colIdx ? activeContentWidth : (this.committedColWidths[i] || 0);
+                return Math.max(bw, contentW);
+            });
+            this.applyColumnWidths(colWidths);
+        },
+
+        applyColumnWidths: function (widths) {
+            if (!widths || !widths.length) return;
+            const $cols = this.tableEl.find('colgroup col');
+            const $ths = this.tableEl.find('thead th');
+            const totalWidth = widths.reduce((sum, w) => sum + w, 0);
+            const containerWidth = this.getContainerWidth();
+            const hasOverflow = containerWidth > 0 && totalWidth > containerWidth + 0.5;
+
+            this.isSyncingWidths = true;
+            try {
+                this.tableEl.addClass('dt-fixed-layout');
+                this.tableEl.css('width', hasOverflow ? `${totalWidth}px` : '100%');
+                widths.forEach((w, i) => {
+                    const px = `${w}px`;
+                    if ($cols.eq(i).length) $cols.eq(i).css('width', px);
+                    if ($ths.eq(i).length) $ths.eq(i).css('width', px);
+                });
+            } finally {
+                this.isSyncingWidths = false;
             }
         },
 
